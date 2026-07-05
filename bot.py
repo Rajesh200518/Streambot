@@ -870,9 +870,7 @@ async def main():
         logger.info("Bot is running! Press Ctrl+C to stop.")
         for aid in ADMIN_IDS:
             try:
-                await app.bot.send_message(aid, "🟢 <b>Bot Started ✅</b>
-
-StreamBot is now online.", parse_mode="HTML")
+                await app.bot.send_message(aid, "Bot Started - StreamBot is online.", parse_mode="HTML")
             except Exception:
                 pass
         try:
@@ -880,9 +878,7 @@ StreamBot is now online.", parse_mode="HTML")
         finally:
             for aid in ADMIN_IDS:
                 try:
-                    await app.bot.send_message(aid, "🔴 <b>Bot Stopped</b>
-
-StreamBot has gone offline.", parse_mode="HTML")
+                    await app.bot.send_message(aid, "Bot Stopped - StreamBot is offline.", parse_mode="HTML")
                 except Exception:
                     pass
         await app.updater.stop()
