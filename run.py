@@ -15,7 +15,7 @@ async def run_all():
     bot_proc    = await asyncio.create_subprocess_exec(sys.executable, "bot.py")
     server_proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "uvicorn", "server:app",
-        "--host", "0.0.0.0", "--port", "8000", "--reload"
+        "--host", "0.0.0.0", "--port", "8000"
     )
     print("✅ Bot started")
     print("✅ Web server started on http://0.0.0.0:8000")

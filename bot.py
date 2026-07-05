@@ -20,6 +20,7 @@ from datetime import datetime
 from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ChatJoinRequest
 from telegram.ext import (
+    ChatMemberHandler,
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, ChatJoinRequestHandler, filters, ContextTypes,
 )
@@ -113,7 +114,13 @@ def is_admin(uid: int) -> bool:
 
 # ── Commands ──────────────────────────────────────────────────────────────────
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    name = update.effective_user.first_name
+    user = update.effective_user
+    u_data = await db.get_user(user.id)
+    if u_data.get("banned"):
+        await update.message.reply_text("🚫 You are banned by admin. If you didn't do any wrong activities contact @Master_xkid!")
+        return
+    name = user.first_name
+    await db.save_user(user.id, name)
     text = script.START_TEXT.format(name=name)
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton(f"📢 Join {CHANNEL_NAME}", url=os.getenv("CHANNEL_LINK", "https://t.me/"))],
@@ -175,6 +182,7 @@ async def start_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 script.HELP_TEXT, parse_mode="HTML", reply_markup=kb)
 
     elif q.data == "start:about":
+        logger.info(f"About button clicked by {q.from_user.id}")
         rows = []
         if SOURCE_CODE:
             rows.append([InlineKeyboardButton("📂 Source Code", url=SOURCE_CODE)])
@@ -374,7 +382,7 @@ async def process_file_data(bot, uid: int, pdata: dict):
 
     if pm_template:
         caption = (pm_template
-            .replace("{caption}",       file_name)
+            .replace("{caption}", orig_caption)
             .replace("{file_name}",     file_name)
             .replace("{stream_link}",   display_watch_url)
             .replace("{watch_url}",     display_watch_url)
@@ -481,49 +489,45 @@ async def broadcast_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not is_admin(uid):
         await update.message.reply_text("❌ Admins only.")
         return
-    if not ctx.args and not update.message.reply_to_message:
+    msg = update.message
+    target = msg.reply_to_message
+    if not target:
         await update.message.reply_text(
-            "Usage: /broadcast <message>\n"
-            "Or reply to a message with /broadcast")
+            "❌ Reply to the message you want to broadcast, then send /broadcast")
         return
-
-    # Get broadcast message
-    if update.message.reply_to_message:
-        bcast_msg = update.message.reply_to_message
-    else:
-        bcast_msg = None
-        bcast_text = " ".join(ctx.args)
-
-    # Get all users
-    users_cursor = db.users_col.find({}, {"_id": 1})
-    users = [u["_id"] async for u in users_cursor]
-
-    status_msg = await update.message.reply_text(
-        f"📣 Broadcasting to <b>{len(users)}</b> users...", parse_mode="HTML")
-
-    success = failed = 0
-    for user_id in users:
+    user_ids = await db.get_all_user_ids()
+    if not user_ids:
+        await update.message.reply_text("❌ No users found in database.")
+        return
+    sent, failed = 0, 0
+    status_msg = await update.message.reply_text(f"📡 Broadcasting to {len(user_ids)} users...")
+    for recipient_id in user_ids:
         try:
-            if bcast_msg:
-                await bcast_msg.forward(user_id)
-            else:
-                await ctx.bot.send_message(
-                    user_id, bcast_text, parse_mode="HTML")
-            success += 1
+            await target.copy(chat_id=recipient_id)
+            sent += 1
+            await asyncio.sleep(0.05)
         except Exception:
             failed += 1
-        await asyncio.sleep(0.05)  # avoid flood
-
     await status_msg.edit_text(
         f"✅ <b>Broadcast Complete</b>\n\n"
-        f"• Sent: <b>{success}</b>\n"
+        f"• Sent: <b>{sent}</b>\n"
         f"• Failed: <b>{failed}</b>\n"
-        f"• Total: <b>{len(users)}</b>",
-        parse_mode="HTML")
+        f"• Total: <b>{sent + failed}</b>",
+        parse_mode="HTML"
+    )
 
-# ── File Handler ──────────────────────────────────────────────────────────────
+
 async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.message or update.channel_post
+    if update.effective_user:
+        u_data = await db.get_user(update.effective_user.id)
+        if u_data.get("banned"):
+            developer = os.getenv("DEVELOPER", "@Admin")
+            await msg.reply_text(
+                f"🚫 You are banned by admin.\n"
+                f"If you didn't do any wrong activities contact {developer}!",
+            )
+            return
     uid = update.effective_user.id if update.effective_user else (msg.chat_id if msg else 0)
 
     if msg.video:
@@ -546,6 +550,7 @@ async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
 
     size_bytes = f.file_size or 0
+    orig_caption = msg.caption or file_name
 
     # Warn if file is too large for Bot API download
     # (streaming via Telethon still works fine for any size)
@@ -583,7 +588,7 @@ async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ch_template = ch_cfg.get("caption_template") if ch_cfg else None
         if ch_template:
             caption = (ch_template
-                .replace("{caption}", file_name)
+                .replace("{caption}", orig_caption)
                 .replace("{file_name}", file_name)
                 .replace("{stream_link}", display_watch_url)
                 .replace("{watch_url}", display_watch_url)
@@ -611,6 +616,7 @@ async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 msg.chat_id,
                 msg.message_id,
                 text=caption,
+                parse_mode="html",
                 buttons=tl_buttons if buttons_on else None,
             )
         except Exception as e:
@@ -673,7 +679,7 @@ async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             pm_template = user_cfg.get("caption_template")
             if pm_template:
                 caption = (pm_template
-                    .replace("{caption}",       file_name)
+                    .replace("{caption}", orig_caption)
                     .replace("{file_name}",     file_name)
                     .replace("{stream_link}",   display_watch_url)
                     .replace("{watch_url}",     display_watch_url)
@@ -699,6 +705,7 @@ async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                     msg.chat_id,
                     msg.message_id,
                     text=caption,
+                parse_mode="html",
                     buttons=tl_btns if buttons_on else None,
                 )
             except Exception:
@@ -746,7 +753,7 @@ async def handle_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             pm_template = user_cfg.get("caption_template")
             if pm_template:
                 caption = (pm_template
-                    .replace("{caption}",       file_name)
+                    .replace("{caption}", orig_caption)
                     .replace("{file_name}",     file_name)
                     .replace("{stream_link}",   display_watch_url)
                     .replace("{watch_url}",     display_watch_url)
@@ -817,6 +824,144 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await q.answer("❌ Cannot delete.", show_alert=True)
 
 # ── Main ──────────────────────────────────────────────────────────────────────
+
+
+# ── Ban Command ───────────────────────────────────────────────────────────────
+async def ban_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        await update.message.reply_text("❌ Admins only.")
+        return
+    if not ctx.args:
+        await update.message.reply_text("Usage: /ban <user_id>")
+        return
+    try:
+        target_id = int(ctx.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid user ID. Must be a number.")
+        return
+    if target_id in ADMIN_IDS:
+        await update.message.reply_text("❌ Cannot ban an admin.")
+        return
+    await db.set_user_field(target_id, "banned", True)
+    await update.message.reply_text(
+        f"🚫 <b>User Banned</b>\n\n"
+        f"• ID: <code>{target_id}</code>\n"
+        f"• Banned by: <code>{uid}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        await ctx.bot.send_message(
+            target_id,
+            "🚫 You are banned by admin. If you didn't do any wrong activities contact @Master_xkid!",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+
+# ── Unban Command ─────────────────────────────────────────────────────────────
+async def unban_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        await update.message.reply_text("❌ Admins only.")
+        return
+    if not ctx.args:
+        await update.message.reply_text("Usage: /unban <user_id>")
+        return
+    try:
+        target_id = int(ctx.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid user ID. Must be a number.")
+        return
+    await db.set_user_field(target_id, "banned", False)
+    await update.message.reply_text(
+        f"✅ <b>User Unbanned</b>\n\n"
+        f"• ID: <code>{target_id}</code>",
+        parse_mode="HTML"
+    )
+    try:
+        await ctx.bot.send_message(
+            target_id,
+            "✅ You have been <b>unbanned</b>. You can use the bot again.",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+
+# ── Commands List ─────────────────────────────────────────────────────────────
+async def commands_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        await update.message.reply_text("❌ Admins only.")
+        return
+    text = (
+        "📋 <b>All Available Commands</b>\n\n"
+        "━━━━━ 👤 User Commands ━━━━━\n"
+        "/start — Start the bot\n"
+        "/help — Show help message\n"
+        "/myfiles — List your uploaded files\n"
+        "/delete &lt;token&gt; — Delete a file link\n"
+        "/settings — Open settings menu\n\n"
+        "━━━━━ 🔐 Admin Commands ━━━━━\n"
+        "/stats — Bot statistics\n"
+        "/broadcast — Broadcast a message (reply to msg)\n"
+        "/ban &lt;user_id&gt; — Ban a user\n"
+        "/unban &lt;user_id&gt; — Unban a user\n"
+        "/commands — Show this list\n\n"
+        "━━━━━ 📡 FSub Commands ━━━━━\n"
+        "/setfsub @channel — Set force sub channel\n"
+        "/removefsub — Disable force sub\n"
+        "/setfsubmode normal|request — Set fsub mode\n"
+        "/setfsublink &lt;url&gt; — Set invite link\n"
+        "/fsubstatus — Check fsub config"
+    )
+    await update.message.reply_text(text, parse_mode="HTML")
+
+async def bot_added_to_channel(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Fires when bot is added to or removed from a channel."""
+    member = update.my_chat_member
+    if not member:
+        return
+    chat = member.chat
+    new_status = member.new_chat_member.status
+
+    if chat.type not in ("channel", "supergroup"):
+        return
+
+    if new_status in ("administrator", "member"):
+        # Bot was added
+        if LOG_CHANNEL:
+            try:
+                await ctx.bot.send_message(
+                    LOG_CHANNEL,
+                    f"📡 <b>New Channel Connected</b>\n\n"
+                    f"• Channel Name: <b>{chat.title}</b>\n"
+                    f"• Username: @{chat.username or '—'}\n"
+                    f"• ID: <code>{chat.id}</code>\n"
+                    f"• Added by: <a href='tg://user?id={member.from_user.id}'>{member.from_user.first_name}</a> "
+                    f"(<code>{member.from_user.id}</code>)",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
+
+    elif new_status in ("left", "kicked"):
+        # Bot was removed
+        if LOG_CHANNEL:
+            try:
+                await ctx.bot.send_message(
+                    LOG_CHANNEL,
+                    f"❌ <b>Channel Disconnected</b>\n\n"
+                    f"• Channel Name: <b>{chat.title}</b>\n"
+                    f"• Username: @{chat.username or '—'}\n"
+                    f"• ID: <code>{chat.id}</code>\n"
+                    f"• Removed by: <a href='tg://user?id={member.from_user.id}'>{member.from_user.first_name}</a> "
+                    f"(<code>{member.from_user.id}</code>)",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
+
 async def main():
     await tg_client.start(bot_token=BOT_TOKEN)
     logger.info("Telethon MTProto client connected ✅")
@@ -824,6 +969,9 @@ async def main():
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start",   start))
     app.add_handler(CommandHandler("about",   about_cmd))
+    app.add_handler(CommandHandler("ban",      ban_cmd))
+    app.add_handler(CommandHandler("unban",    unban_cmd))
+    app.add_handler(CommandHandler("commands", commands_cmd))
     app.add_handler(CallbackQueryHandler(start_callback, pattern="^start:"))
     app.add_handler(CommandHandler("help",    help_cmd))
     app.add_handler(CommandHandler("myfiles", my_files))
@@ -861,6 +1009,7 @@ async def main():
 
     # Channel post handler (files sent to connected channels)
     app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_handler(ChatMemberHandler(bot_added_to_channel, ChatMemberHandler.MY_CHAT_MEMBER))
 
     logger.info("Bot polling started ✅")
 
@@ -869,7 +1018,17 @@ async def main():
         await app.start()
         await app.updater.start_polling(drop_pending_updates=True)
         logger.info("Bot is running! Press Ctrl+C to stop.")
+        for aid in ADMIN_IDS:
+            try:
+                await app.bot.send_message(aid, "🟢 <b>Bot Restarted 2705</b>\n\nStreamBot is now online.", parse_mode="HTML")
+            except Exception:
+                pass
         await tg_client.run_until_disconnected()
+        for aid in ADMIN_IDS:
+            try:
+                await app.bot.send_message(aid, "🔴 <b>Bot Stopped</b>\n\nStreamBot is going offline.")
+            except Exception:
+                pass
         await app.updater.stop()
         await app.stop()
 

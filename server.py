@@ -48,7 +48,7 @@ app.add_middleware(
 # ── Startup / shutdown ────────────────────────────────────────────────────────
 @app.on_event("startup")
 async def startup():
-    await tg.start()   # ✅ Uses SESSION_STRING — no bot_token re-auth, no FloodWait
+    await tg.start(bot_token=BOT_TOKEN)
     print("✅  Telethon connected")
 
 @app.on_event("shutdown")

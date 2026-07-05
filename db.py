@@ -1,5 +1,7 @@
 import os
+from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorClient
+load_dotenv()
 
 MONGO_URI = os.getenv("MONGO_URI", "")
 _client = AsyncIOMotorClient(MONGO_URI)
@@ -140,3 +142,14 @@ async def get_next_file_number() -> int:
         return_document=True,
     )
     return result["seq"]
+
+async def save_user(uid: int, first_name: str = ""):
+    import datetime
+    await users_col.update_one(
+        {"_id": uid},
+        {"$setOnInsert": {"_id": uid, "first_name": first_name, "joined_at": datetime.datetime.utcnow().isoformat()}},
+        upsert=True,
+    )
+
+async def get_all_user_ids() -> list:
+    return [doc["_id"] async for doc in users_col.find({}, {"_id": 1})]

@@ -5,7 +5,7 @@ async def _safe_edit(q, text, **kwargs):
         await q.edit_message_caption(caption=text, **kwargs)
     except Exception:
         try:
-            await _safe_edit(q, text, **kwargs)
+            await q.edit_message_text(text, **kwargs)
         except Exception:
             pass
 
