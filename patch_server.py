@@ -36,6 +36,22 @@ if "should_count(" not in s:
     if n1 and n2: done.append("view counter")
     else: sys.exit("Could not find the view-count lines in watch_page. Nothing changed.")
 
+# 4) serve ./static (put your intro video there) and pass INTRO_VIDEO to the page
+STATIC_BLOCK = (
+    "import os as _os\n"
+    "from fastapi.staticfiles import StaticFiles\n"
+    "_static = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'static')\n"
+    "if _os.path.isdir(_static):\n"
+    "    app.mount('/static', StaticFiles(directory=_static), name='static')\n"
+)
+if "StaticFiles" not in s:
+    s, n = re.subn(r"^(app\.include_router\(subtitles_router\)\n)", lambda m: m.group(1) + STATIC_BLOCK, s, count=1, flags=re.M)
+    if n: done.append("static folder")
+if "intro_video=" not in s:
+    s, n = re.subn(r"bot_link=BOT_LINK,", 'bot_link=BOT_LINK, intro_video=os.getenv("INTRO_VIDEO", ""),', s, count=1)
+    if n: done.append("INTRO_VIDEO option")
+    else: print("note: could not find the page render call, INTRO_VIDEO option skipped")
+
 if s != orig:
     shutil.copy(P, P + ".bak")
     open(P, "w", encoding="utf-8").write(s)
