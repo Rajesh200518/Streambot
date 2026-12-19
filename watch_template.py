@@ -183,6 +183,53 @@ body.playing .eq{display:flex}
 .pl i svg{width:14px;height:14px;fill:#fff;margin-left:2px}
 .pl svg.vlc{width:30px;height:30px}
 body[data-kind=file] #chipDur,body[data-kind=file] #chipQ,body[data-kind=audio] #chipQ{display:none}
+
+video::cue{background:rgba(0,0,0,.65);color:#fff;font:600 16px Manrope,sans-serif}
+.ctl{position:absolute;left:0;right:0;bottom:0;padding:30px 10px 6px;background:linear-gradient(transparent,rgba(0,0,0,.82));opacity:0;pointer-events:none;transition:opacity .3s;z-index:4}
+.screen.show .ctl{opacity:1;pointer-events:auto}
+body:not([data-kind=video]) .ctl,body:not([data-kind=video]) .menu{display:none}
+.seek{position:relative;height:20px;display:flex;align-items:center;cursor:pointer;touch-action:none;margin:0 6px}
+.seek::before{content:"";position:absolute;left:0;right:0;height:4px;border-radius:4px;background:rgba(255,255,255,.22)}
+.seek b,.seek i{position:absolute;left:0;height:4px;border-radius:4px;width:0}
+.seek b{background:rgba(255,255,255,.35)}
+.seek i{background:linear-gradient(90deg,var(--accent2),var(--accent));z-index:1}
+.seek i::after{content:"";position:absolute;right:-6px;top:50%;width:13px;height:13px;margin-top:-6.5px;border-radius:50%;background:var(--accent)}
+.row{display:flex;align-items:center;gap:2px;color:#fff}
+.row button{width:40px;height:40px;border:0;background:transparent;color:inherit;display:grid;place-items:center;border-radius:50%;cursor:pointer}
+.row button:active{background:rgba(255,255,255,.18)}
+.row svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ico-play,.ico-pause{fill:currentColor!important;stroke:none!important}
+.ico-pause,.ico-vol-off{display:none}
+body.playing .ico-play,body.muted .ico-vol{display:none}
+body.playing .ico-pause,body.muted .ico-vol-off{display:block}
+.time{font:600 12px Manrope;background:rgba(0,0,0,.5);padding:6px 10px;border-radius:99px;font-variant-numeric:tabular-nums;margin-left:2px}
+.grow{flex:1}
+.rg{display:flex;background:rgba(0,0,0,.5);border-radius:99px;padding:0 3px;backdrop-filter:blur(8px)}
+.rg button.on{color:var(--accent)}
+.menu{position:absolute;right:8px;top:8px;bottom:70px;width:min(290px,calc(100% - 16px));overflow:auto;background:rgba(10,8,6,.96);border:1px solid var(--border);border-radius:18px;padding:8px;z-index:5;display:none;color:#fff}
+.menu.open{display:block;animation:rise .25s both}
+.mh{display:flex;align-items:center;gap:6px;padding:6px 6px 10px;border-bottom:1px solid var(--border);margin-bottom:4px;font-size:15px}
+.mb{width:32px;height:32px;border:0;background:transparent;color:#fff;display:grid;place-items:center;border-radius:50%;cursor:pointer}
+.mb svg,.mi svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mi{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:transparent;color:#fff;font:600 14px Manrope,sans-serif;padding:12px 10px;border-radius:12px;text-align:left;cursor:pointer;gap:10px}
+.mi:active{background:rgba(255,255,255,.1)}
+.mi.sel{color:var(--accent)}
+.mi small{color:var(--muted);font:600 13px Manrope}
+.mi span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.net{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;font-size:13px;color:var(--muted);font-weight:600}
+.net b{color:var(--text)}
+.now{font:700 15px Cinzel,Georgia,serif;color:var(--accent);letter-spacing:.04em;margin-right:auto}
+.bars{display:flex;gap:3px;align-items:flex-end;height:16px}
+.bars i{width:5px;border-radius:2px;background:var(--border)}
+.bars i:nth-child(1){height:6px}.bars i:nth-child(2){height:9px}.bars i:nth-child(3){height:12px}.bars i:nth-child(4){height:16px}
+.bars i.on{background:var(--green)}
+body[data-kind=file] .net{display:none}
+.views{color:var(--muted);font-size:13px;margin:-4px 0 0}
+.strip{display:flex;justify-content:space-around;align-items:center;gap:8px;margin:14px 0 18px;padding:14px 10px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--border));border-radius:20px;background:var(--surface);font-weight:700;font-variant-numeric:tabular-nums}
+.strip>span{display:flex;align-items:center;gap:7px}
+.strip svg{color:var(--accent)}
+.pill{padding:4px 11px;border-radius:99px;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);font-size:13px}
+body[data-kind=file] #sDur,body[data-kind=file] #sQ,body[data-kind=audio] #sQ{display:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:.001s!important}}
 </style>
 </head>
@@ -200,23 +247,33 @@ body[data-kind=file] #chipDur,body[data-kind=file] #chipQ,body[data-kind=audio] 
     <div class="spin" id="spin"></div>
     __PLAYER__
     <button class="big" id="big" aria-label="Play"><i><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg></i></button>
-    <div class="buffer" id="buf"></div>
+    <div class="ctl" id="ctl">
+      <div class="seek" id="seek"><b id="seekbuf"></b><i id="seekfill"></i></div>
+      <div class="row">
+        <button id="pp" aria-label="Play or pause"><svg class="ico-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg><svg class="ico-pause" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+        <button id="mute" aria-label="Mute"><svg class="ico-vol" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13"/></svg><svg class="ico-vol-off" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg></button>
+        <span class="time"><span id="cur">0:00</span> / <span id="tot">0:00</span></span>
+        <span class="grow"></span>
+        <span class="rg">
+          <button id="cc" aria-label="Subtitles"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 10.5a2 2 0 100 3M17 10.5a2 2 0 100 3"/></svg></button>
+          <button id="gear" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+          <button id="fs" aria-label="Fullscreen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        </span>
+      </div>
+    </div>
+    <div class="menu" id="menu"></div>
+    <input type="file" id="subfile" accept=".srt,.vtt,text/vtt" hidden>
   </div></div>
 
-  <div class="stats">
-    <div><small>Speed</small><b id="spd">—</b></div>
-    <div><small>Ping</small><b id="lat">—</b></div>
-    <div><small>Loaded</small><b id="ld">0%</b></div>
-  </div>
-
   <div class="card">
+    <div class="net"><span class="now">Now playing</span><span class="bars" id="bars"><i></i><i></i><i></i><i></i></span><b id="netl">Idle</b>
+      <span><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14m0 0l-5-5m5 5l5-5"/></svg> <b id="spd">—</b></span><span><b id="lat">— ms</b></span></div>
     <h1>__NAME__ __BADGE__</h1>
-    <div class="chips">
-      <span class="chip"><svg class="i" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg><b>__SIZE__</b></span>
-      <span class="chip"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9l5 3-5 3z"/></svg><b>__KIND_LABEL__</b></span>
-      <span class="chip" id="chipDur"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><b id="dur">--:--</b></span>
-      <span class="chip" id="chipQ"><svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="3"/><path d="M16 10l6-3v10l-6-3z"/></svg><b id="qual">—</b></span>
-      <span class="chip"><svg class="i" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><b>__VIEWS__ views</b></span>
+    <div class="views">__VIEWS__ views</div>
+    <div class="strip">
+      <span><svg class="i" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>__SIZE__</span>
+      <span id="sDur"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><b id="dur">--:--</b></span>
+      <span id="sQ"><svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="3"/><path d="M16 10l6-3v10l-6-3z"/></svg><span class="pill" id="qual">—</span></span>
     </div>
     <a class="btn primary" href="__DL__" download><svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 20h16"/></svg>Download file</a>
     <button class="btn ghost" id="copy"><svg class="i lk" viewBox="0 0 24 24"><path d="M10 14a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 10a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></svg><svg class="i ok" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg><span id="copyText">Copy link</span></button>
@@ -263,37 +320,107 @@ $("pl").innerHTML=plist.map(([n,pkg,c])=>{
 if(ios)$("pl").style.gridTemplateColumns="1fr";
 
 if(v){
-  let stall;
-  $("big").onclick=()=>{v.controls=true;v.play().catch(()=>{})};
-  if(B.dataset.kind==="audio") v.controls=true;
-  const sp=$("spin"), p2=n=>String(n).padStart(2,"0");
-  const fmt=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60);return (h?h+":"+p2(m):m)+":"+p2(t%60)};
-  ["waiting","seeking","play"].forEach(e=>v.addEventListener(e,()=>sp.classList.add("on")));
-  ["canplay","playing","seeked","pause","error"].forEach(e=>v.addEventListener(e,()=>sp.classList.remove("on")));
-  v.addEventListener("loadedmetadata",()=>{
-    if(isFinite(v.duration))$("dur").textContent=fmt(v.duration);
-    const h=v.videoHeight;if(h)$("qual").textContent=h>=2000?"4K":h>=1000?"FHD":h>=700?"HD":"SD";
-  });
-  v.addEventListener("play",()=>{clearTimeout(stall);stall=setTimeout(()=>{if(v.readyState<3){setLive("Slow to load",1);if(B.dataset.kind==="video")help()}},7000)});
-  v.addEventListener("playing",()=>{clearTimeout(stall);B.classList.add("playing");setLive("Streaming");$("help").classList.remove("show")});
-  v.addEventListener("pause",()=>{B.classList.remove("playing");setLive("Paused")});
-  v.addEventListener("ended",()=>{B.classList.remove("playing");setLive("Finished")});
-  v.addEventListener("error",()=>{setLive("Can't play here",1);if(B.dataset.kind==="video")help()});
+  const video=B.dataset.kind==="video", scr=document.querySelector(".screen"), menu=$("menu"), sp=$("spin"), bars=$("bars").children;
+  let stall, hideT, last=0, curSub=null, drag=false;
+  const p2=n=>String(n).padStart(2,"0");
+  const fmt=t=>{if(!isFinite(t))return"0:00";t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60);return(h?h+":"+p2(m):m)+":"+p2(t%60)};
+  const play=()=>v.play().catch(()=>{});
+  if(!video) v.controls=true;
+  $("big").onclick=play;
 
-  // real loaded %, speed
-  let last=0;
+  // controls visibility
+  const showCtl=()=>{scr.classList.add("show");clearTimeout(hideT);
+    if(!v.paused&&!menu.classList.contains("open"))hideT=setTimeout(()=>scr.classList.remove("show"),3200)};
+  scr.addEventListener("pointerdown",e=>{
+    if(!video||e.target.closest(".big"))return;
+    if(menu.classList.contains("open")){ if(!e.target.closest(".menu,#cc,#gear"))menu.classList.remove("open"); return; }
+    if(e.target.closest(".ctl"))return showCtl();
+    scr.classList.contains("show")&&!v.paused?scr.classList.remove("show"):showCtl();
+  });
+
+  // basic controls
+  $("pp").onclick=()=>v.paused?play():v.pause();
+  $("mute").onclick=()=>{v.muted=!v.muted;B.classList.toggle("muted",v.muted)};
+  $("fs").onclick=()=>{
+    if(document.fullscreenElement||document.webkitFullscreenElement)return(document.exitFullscreen||document.webkitExitFullscreen).call(document);
+    const f=scr.requestFullscreen||scr.webkitRequestFullscreen;
+    f?f.call(scr):v.webkitEnterFullscreen&&v.webkitEnterFullscreen();
+  };
+
+  // seek bar
+  const seekTo=e=>{const r=$("seek").getBoundingClientRect(),f=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width));if(v.duration)v.currentTime=f*v.duration};
+  $("seek").addEventListener("pointerdown",e=>{drag=true;$("seek").setPointerCapture(e.pointerId);seekTo(e)});
+  $("seek").addEventListener("pointermove",e=>{if(drag)seekTo(e)});
+  ["pointerup","pointercancel"].forEach(n=>$("seek").addEventListener(n,()=>{drag=false}));
+  v.addEventListener("timeupdate",()=>{$("cur").textContent=fmt(v.currentTime);if(v.duration)$("seekfill").style.width=v.currentTime/v.duration*100+"%"});
+  v.addEventListener("progress",()=>{if(v.duration&&v.buffered.length)$("seekbuf").style.width=v.buffered.end(v.buffered.length-1)/v.duration*100+"%"});
+
+  // menu helpers (text is set with textContent, so file names can't inject HTML)
+  const CHEV='<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>', CHECK='<svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>';
+  const item=(label,fn,sel,val)=>{const b=document.createElement("button");b.className="mi"+(sel?" sel":"");
+    const s=document.createElement("span");s.textContent=label;b.appendChild(s);
+    if(val){const m=document.createElement("small");m.textContent=val;b.appendChild(m)}
+    if(sel)b.insertAdjacentHTML("beforeend",CHECK);b.onclick=fn;return b};
+  const head=(title,back)=>{const d=document.createElement("div");d.className="mh";
+    if(back){const b=document.createElement("button");b.className="mb";b.innerHTML=CHEV;b.onclick=back;d.appendChild(b)}
+    const t=document.createElement("b");t.textContent=title;d.appendChild(t);return d};
+  const setSub=tr=>{[...v.textTracks].forEach(t=>t.mode=t===tr?"showing":"disabled");curSub=tr;$("cc").classList.toggle("on",!!tr)};
+  const SPEEDS=[0.5,0.75,1,1.25,1.5,2];
+  function open(view){
+    menu.replaceChildren();menu.classList.add("open");showCtl();
+    if(view==="subs"){
+      menu.append(head("Subtitles",()=>open("main")),item("Off",()=>{setSub(null);open("subs")},!curSub));
+      [...v.textTracks].forEach(t=>menu.append(item(t.label||"Subtitle",()=>{setSub(t);open("subs")},t===curSub)));
+      menu.append(item("Load from device…",()=>$("subfile").click()));
+    }else if(view==="speed"){
+      menu.append(head("Playback speed",()=>open("main")));
+      SPEEDS.forEach(r=>menu.append(item(r===1?"Normal":r+"x",()=>{v.playbackRate=r;open("speed")},v.playbackRate===r)));
+    }else{
+      menu.append(item("Subtitles",()=>open("subs"),false,curSub?curSub.label:"Off"),
+                  item("Playback speed",()=>open("speed"),false,v.playbackRate===1?"Normal":v.playbackRate+"x"));
+    }
+  }
+  const toggle=view=>menu.classList.contains("open")?menu.classList.remove("open"):open(view);
+  $("cc").onclick=()=>toggle("subs"); $("gear").onclick=()=>toggle("main");
+  $("subfile").onchange=async e=>{
+    const f=e.target.files[0]; if(!f)return;
+    let t=(await f.text()).replace(/\r/g,"");
+    if(!/^\uFEFF?WEBVTT/.test(t)) t="WEBVTT\n\n"+t.replace(/(\d\d:\d\d:\d\d),(\d{3})/g,"$1.$2");
+    const el=document.createElement("track");el.kind="subtitles";el.label=f.name.replace(/\.[^.]+$/,"");
+    el.src=URL.createObjectURL(new Blob([t],{type:"text/vtt"}));v.appendChild(el);
+    el.addEventListener("load",()=>{setSub(el.track);open("subs")});
+    el.track.mode="hidden"; e.target.value="";
+  };
+
+  // status
+  v.addEventListener("play",()=>{scr.classList.add("show");showCtl();sp.classList.add("on");clearTimeout(stall);
+    stall=setTimeout(()=>{if(v.readyState<3){setLive("Slow to load",1);if(video)help()}},7000)});
+  v.addEventListener("playing",()=>{clearTimeout(stall);B.classList.add("playing");setLive("Streaming");$("help").classList.remove("show")});
+  v.addEventListener("pause",()=>{B.classList.remove("playing");setLive("Paused");scr.classList.add("show");sp.classList.remove("on")});
+  v.addEventListener("ended",()=>{B.classList.remove("playing");setLive("Finished");scr.classList.add("show")});
+  v.addEventListener("error",()=>{setLive("Can't play here",1);if(video)help()});
+  ["waiting","seeking"].forEach(n=>v.addEventListener(n,()=>sp.classList.add("on")));
+  ["canplay","playing","seeked","error"].forEach(n=>v.addEventListener(n,()=>sp.classList.remove("on")));
+  v.addEventListener("loadedmetadata",()=>{
+    if(isFinite(v.duration)){$("dur").textContent=fmt(v.duration);$("tot").textContent=fmt(v.duration)}
+    const h=v.videoHeight; if(h)$("qual").textContent=(h>=2000?"4K":h>=1000?"FHD":h>=700?"HD":"SD")+" "+h+"p";
+  });
+
+  // real speed + connection bars (measured from how fast the file buffers)
   const loaded=()=>v.duration&&v.buffered.length?v.buffered.end(v.buffered.length-1)/v.duration:0;
-  v.addEventListener("progress",()=>{const p=loaded()*100;$("buf").style.width=p+"%";$("ld").textContent=Math.round(p)+"%"});
+  const net=(n,l)=>{for(let i=0;i<4;i++)bars[i].className=i<n?"on":"";$("netl").textContent=l};
   setInterval(()=>{
     const now=loaded()*BYTES, d=(now-last)/2; last=now;
-    $("spd").textContent=d>1024?(d/1048576).toFixed(1)+" MB/s":(loaded()>=.999?"Done":"—");
+    if(d>1024){const m=d/1048576;$("spd").textContent=m.toFixed(1)+" MB/s";
+      m>=2.5?net(4,"Excellent"):m>=1?net(3,"Good"):m>=.3?net(2,"Fair"):net(1,"Poor")}
+    else if(loaded()>=.999)$("spd").textContent="Done";
   },2000);
 }
 
 // real server ping
 async function ping(){
   const t=performance.now();
-  try{await fetch("/",{cache:"no-store"});$("lat").textContent=Math.round(performance.now()-t)+" ms"}catch(e){$("lat").textContent="—"}
+  try{await fetch("/",{cache:"no-store"});$("lat").textContent=Math.round(performance.now()-t)+" ms"}catch(e){$("lat").textContent="— ms"}
 }
 ping();setInterval(ping,10000);
 
