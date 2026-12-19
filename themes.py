@@ -1,9 +1,20 @@
 """
 Theme definitions for StreamBot web player.
-Set THEME in .env to switch: dark_gold | dark_blue | light
+Set THEME in .env to switch: bronze | dark_gold | dark_blue | light
 """
 
 THEMES = {
+    "bronze": {
+        "--bg":      "#0a0806",
+        "--surface": "#14100c",
+        "--card":    "#1a150f",
+        "--border":  "#3a2c1b",
+        "--accent":  "#dcae62",
+        "--accent2": "#a87238",
+        "--text":    "#f4ecdd",
+        "--muted":   "#a3947c",
+        "--green":   "#35c98a",
+    },
     "dark_gold": {
         "--bg":      "#0a0a0a",
         "--surface": "#151515",
@@ -65,3 +76,4 @@ def get_css_vars(theme_name: str = "dark_gold") -> str:
     theme = THEMES.get(theme_name, THEMES["dark_gold"])
     vars_str = " ".join(f"{k}:{v};" for k, v in theme.items())
     return f":root {{ {vars_str} }}"
+    
