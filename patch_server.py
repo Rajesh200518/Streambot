@@ -52,6 +52,15 @@ if "intro_video=" not in s:
     if n: done.append("INTRO_VIDEO option")
     else: print("note: could not find the page render call, INTRO_VIDEO option skipped")
 
+# 5) intro on/off switch (set with /intro in the bot)
+if "intro_enabled" not in s:
+    s, n1 = re.subn(r"^(app\s*=\s*FastAPI\()", "from intro_setting import intro_enabled\n" + r"\1", s, count=1, flags=re.M)
+    s, n2 = re.subn(r'(intro_video=os\.getenv\("INTRO_VIDEO", ""\),)', r"\1 intro_on=intro_enabled(),", s, count=1)
+    if n1 and n2: done.append("intro switch")
+    else: print("note: could not add the intro switch (page render call not found)")
+
+import ast
+ast.parse(s)
 if s != orig:
     shutil.copy(P, P + ".bak")
     open(P, "w", encoding="utf-8").write(s)
