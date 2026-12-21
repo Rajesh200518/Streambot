@@ -1,0 +1,559 @@
+"""
+Post Settings: upload movie files to your TARGET channel and the bot posts ONE formatted
+message with all the links (grouped by title) to your POST channels.
+
+  /settings > 📢 Post Settings   (menu: channels, prefix, tags, font, audio label, sticker, shortener)
+
+.env:  POST_ACCESS=admins | all     who may use it (default admins)
+       POST_GROUP_WAIT=120          seconds to wait for more files of the same title before posting
+       POST_APPEND_WINDOW=21600     files of the same title arriving later (seconds) are ADDED to the post
+       TMDB_API_KEY=...             enables movie posters (themoviedb.org)
+"""
+import asyncio
+import html
+import logging
+import os
+import re
+import time
+
+import db as _db
+
+log = logging.getLogger(__name__)
+SEP = "────────────"
+_wait = {}          # uid -> what the bot is waiting for from that user
+_buf = {}           # (owner id, title key) -> {"files": [...], "task": asyncio.Task}
+_lock = None        # created on first use (needs a running loop)
+_is_admin = lambda uid: False
+
+DEFAULTS = {"enabled": False, "post_channels": [], "target": 0, "target_title": "", "prefix": "", "upper": "",
+            "lower": "", "bold": False, "italic": False, "audio": "", "sticker": "", "short_url": "",
+            "short_key": "", "link_mode": "page", "poster": False, "wait": 0}
+
+
+def allowed(uid):
+    return os.getenv("POST_ACCESS", "admins").strip().lower() == "all" or bool(_is_admin(uid))
+
+
+def _wait_secs():
+    try: return float(os.getenv("POST_GROUP_WAIT", "120"))
+    except ValueError: return 120.0
+
+
+# ───────────────────────────── storage (MongoDB, own collection) ─────────────────────────────
+def _col():
+    return _db.db["post_settings"]
+
+async def get_cfg(uid):
+    d = await _col().find_one({"_id": uid}) or {}
+    cfg = {**DEFAULTS, **d}
+    cfg["post_channels"] = list(cfg.get("post_channels") or [])
+    return cfg
+
+async def save_cfg(uid, cfg):
+    cfg = dict(cfg); cfg["_id"] = uid
+    await _col().replace_one({"_id": uid}, cfg, upsert=True)
+
+async def del_cfg(uid):
+    await _col().delete_one({"_id": uid})
+
+async def owners_for_target(chat_id):
+    return await _col().find({"target": chat_id, "enabled": True}).to_list(length=20)
+
+
+# ───────────────────────────── file name parsing ─────────────────────────────
+_SRC = {"hdrip": "HDRip", "webdl": "WEB-DL", "web-dl": "WEB-DL", "webrip": "WEBRip", "bluray": "BluRay",
+        "blu-ray": "BluRay", "bdrip": "BDRip", "brrip": "BRRip", "dvdrip": "DVDRip", "hdtv": "HDTV",
+        "predvd": "PreDVD", "hdcam": "HDCAM", "cam": "CAM", "dvdscr": "DVDScr"}
+_LANG = {"tamil": "Tamil", "telugu": "Telugu", "hindi": "Hindi", "malayalam": "Malayalam", "kannada": "Kannada",
+         "bengali": "Bengali", "marathi": "Marathi", "punjabi": "Punjabi", "english": "English", "korean": "Korean",
+         "japanese": "Japanese", "chinese": "Chinese", "urdu": "Urdu", "tam": "Tamil", "tel": "Telugu",
+         "hin": "Hindi", "mal": "Malayalam", "kan": "Kannada", "eng": "English"}
+_MISC = {"multi", "dual", "audio", "esub", "esubs", "subs", "sub", "hdr", "hdr10", "10bit", "aac", "ac3", "ddp",
+         "dd", "dd+5", "atmos", "mkv", "mp4", "avi", "x264", "h264", "avc", "hevc", "x265", "h265", "hq", "true",
+         "proper", "uncut", "org", "orginal", "original", "line", "clean", "nf", "amzn", "zee5", "hs", "sony",
+         "remux", "complete", "full", "movie"}
+_RES = re.compile(r"^(\d{3,4})p$", re.I)
+_YEAR = re.compile(r"^(19|20)\d{2}$")
+
+
+def parse_name(name):
+    base = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name or "")
+    base = re.sub(r"^\s*@\S+?[_.\- ]+", "", base) if base.lstrip().startswith("@") else base   # drop @channel tag
+    toks = [t for t in re.split(r"[\s._]+", base.replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ")) if t]
+    title, year, res, src, hevc, langs, multi = [], "", "", "", False, [], False
+    stopped = False
+    for i, t in enumerate(toks):
+        low = t.lower()
+        prev = toks[i - 1].lower() if i else ""
+        is_stop = True
+        if _YEAR.match(t) and not year: year = t
+        elif _RES.match(t): res = res if res and int(res[:-1]) > int(low[:-1]) else low
+        elif low == "4k": res = res or "2160p"
+        elif low in _SRC: src = ("HQ " if prev == "hq" else "TRUE " if prev == "true" else "") + _SRC[low]
+        elif low in ("hevc", "x265", "h265"): hevc = True
+        elif low in _LANG:
+            if _LANG[low] not in langs: langs.append(_LANG[low])
+        elif low in ("multi", "dual"): multi = True
+        elif low in _MISC or re.match(r"^\d+kbps$", low) or re.match(r"^s\d{1,2}(e\d{1,3})?$", low): pass
+        else: is_stop = False
+        if is_stop: stopped = True
+        elif not stopped: title.append(t)
+    tt = " ".join(title)
+    tt = tt.title() if (tt.isupper() or tt.islower()) else tt
+    audio = " + ".join(langs + (["Multi"] if multi else []))
+    key = re.sub(r"[^a-z0-9]", "", (tt + year).lower()) or re.sub(r"[^a-z0-9]", "", base.lower())
+    return {"title": tt.strip() or "Unknown", "year": year, "res": res, "src": src, "hevc": hevc, "audio": audio, "key": key}
+
+
+def size_text(n):
+    g = n / 1024 ** 3
+    return f"{g:.1f}GB" if g >= 1 else f"{max(1, round(n / 1024 ** 2))}MB"
+
+
+# ───────────────────────────── building the post ─────────────────────────────
+def build_post(cfg, files):
+    """files: [{title, year, res, src, hevc, audio, size, url}] of one title."""
+    files = sorted(files, key=lambda f: f["size"])
+    first = files[0]
+    esc = html.escape
+    bold, ital = bool(cfg.get("bold")), bool(cfg.get("italic"))
+
+    def line(text, force_bold=False):
+        t = esc(text)
+        if bold or force_bold: t = f"<b>{t}</b>"
+        if ital: t = f"<i>{t}</i>"
+        return t
+
+    resnum = lambda f: int(f["res"][:-1]) if f["res"] else 0
+    best_res = max((f["res"] for f in files if f["res"]), key=lambda r: int(r[:-1]), default="")
+    src = next((f["src"] for f in files if f["src"]), "")
+    audio = cfg.get("audio") or next((f["audio"] for f in files if f["audio"]), "")
+    head = [line(f"🎬 Title : {first['title']}" + (f" ({first['year']})" if first["year"] else ""), True)]
+    if first["year"]: head.append(line(f"📅 Year : {first['year']}"))
+    if audio: head.append(line(f"🔊 Audio : {audio}"))
+    q = ", ".join(x for x in (src, best_res) if x)
+    if q: head.append(line(f"💿 Quality : {q}"))
+    if cfg.get("prefix"): head.append(line(cfg["prefix"]))
+    blocks = ["\n".join(head)]
+    if cfg.get("upper"): blocks.append(line(cfg["upper"]))
+    links = []
+    for f in files:
+        label = size_text(f["size"]) + (f" ({f['res']})" if f["res"] else "") + (" #HEVC" if f["hevc"] else "")
+        links.append(line(f"{label} - {f['url']}"))
+    blocks.append("\n\n".join(links))
+    if cfg.get("lower"):
+        blocks.append(esc(SEP))
+        blocks.append(line(cfg["lower"]))
+    return "\n\n".join(blocks)
+
+
+CAPTION_LIMIT = 1000      # Telegram allows 1024; keep a margin (emoji count double)
+
+
+def _cap_len(html_text):
+    """Length Telegram counts for a caption: the visible text, in UTF-16 units."""
+    vis = html.unescape(re.sub(r"<[^>]+>", "", html_text))
+    return len(vis.encode("utf-16-le")) // 2
+
+
+def split_message(text, limit=4000):
+    if len(text) <= limit: return [text]
+    out, cur = [], ""
+    for part in text.split("\n\n"):
+        if cur and len(cur) + len(part) + 2 > limit: out.append(cur); cur = part
+        else: cur = f"{cur}\n\n{part}" if cur else part
+    return out + [cur]
+
+
+SAMPLE_FILES = [
+    {"title": "Sample Movie", "year": "2026", "res": "480p", "src": "HQ HDRip", "hevc": False, "audio": "", "size": 450 * 1024 ** 2, "url": "https://example.com/download/sample1"},
+    {"title": "Sample Movie", "year": "2026", "res": "1080p", "src": "HQ HDRip", "hevc": False, "audio": "", "size": int(1.4 * 1024 ** 3), "url": "https://example.com/download/sample2"},
+    {"title": "Sample Movie", "year": "2026", "res": "1080p", "src": "HQ HDRip", "hevc": True, "audio": "", "size": int(2.8 * 1024 ** 3), "url": "https://example.com/download/sample3"},
+]
+
+
+# ───────────────────────────── TMDB posters ─────────────────────────────
+_poster_cache = {}      # (title, year) -> (time, image bytes or None)
+
+
+def _tmdb_key():
+    return os.getenv("TMDB_API_KEY", "").strip()
+
+
+async def find_poster(title, year=""):
+    """Poster image bytes from TMDB, or None. Accepts a v3 API key or a v4 read-access token."""
+    key = _tmdb_key()
+    if not key: return None
+    ck = (title.lower(), year)
+    hit = _poster_cache.get(ck)
+    if hit and time.time() - hit[0] < 21600: return hit[1]
+    import httpx
+    headers = {"Authorization": f"Bearer {key}"} if key.startswith("eyJ") else {}
+    norm = lambda t: re.sub(r"[^a-z0-9]", "", (t or "").lower())
+    data = None
+    try:
+        async with httpx.AsyncClient(timeout=12) as c:
+            path = None
+            for y in ([year, ""] if year else [""]):
+                params = {"query": title, "include_adult": "false", "language": "en-US"}
+                if not headers: params["api_key"] = key
+                if y: params["year"] = y
+                r = await c.get("https://api.themoviedb.org/3/search/movie", params=params, headers=headers)
+                res = [x for x in r.json().get("results", []) if x.get("poster_path")]
+                if res:
+                    best = next((x for x in res[:5] if norm(x.get("title")) == norm(title) or norm(x.get("original_title")) == norm(title)), res[0])
+                    path = best["poster_path"]; break
+            if path:
+                img = await c.get("https://image.tmdb.org/t/p/w500" + path)
+                if img.status_code == 200: data = img.content
+    except Exception as e:
+        log.warning("TMDB lookup failed: %s", e)
+        return None                       # not cached, so it is retried next time
+    if len(_poster_cache) > 200: _poster_cache.clear()
+    _poster_cache[ck] = (time.time(), data)
+    return data
+
+
+# ───────────────────────────── receiving files in the target channel ─────────────────────────────
+_sent = {}      # (owner, title key) -> {"files": [...], "msgs": [(channel id, message id)], "t": time}
+
+
+def _append_window():
+    try: return float(os.getenv("POST_APPEND_WINDOW", "21600"))
+    except ValueError: return 21600.0
+
+
+def _get_lock():
+    global _lock
+    if _lock is None: _lock = asyncio.Lock()
+    return _lock
+
+
+async def on_channel_file(app, msg, token, file_name, size_bytes, watch_url, dl_url):
+    """Called from bot.py for every file uploaded in a channel the bot is in."""
+    owners = await owners_for_target(msg.chat_id)
+    if not owners: return
+    info = parse_name(file_name)
+    for o in owners:
+        key = (o["_id"], info["key"])
+        b = _buf.setdefault(key, {"files": [], "task": None})
+        if any(f["token"] == token for f in b["files"]): continue
+        b["files"].append({**info, "token": token, "size": size_bytes, "watch": watch_url, "dl": dl_url})
+        if b["task"]: b["task"].cancel()
+        b["task"] = asyncio.create_task(_flush_later(app, key, o.get("wait") or _wait_secs()))
+
+
+async def _flush_later(app, key, wait):
+    try:
+        await asyncio.sleep(wait)
+    except asyncio.CancelledError:
+        return
+    await _flush(app, key)
+
+
+async def _shorten(cfg, url):
+    if not (cfg.get("short_url") and cfg.get("short_key")): return url
+    import settings
+    return await settings.shorten_url(cfg["short_url"], cfg["short_key"], url)
+
+
+async def _flush(app, key):
+    b = _buf.pop(key, None)
+    if not b or not b["files"]: return
+    cfg = await get_cfg(key[0])
+    if not cfg["enabled"] or not cfg["post_channels"]: return
+    new = [{**f, "url": await _shorten(cfg, f["watch"] if cfg["link_mode"] == "page" else f["dl"])} for f in b["files"]]
+    async with _get_lock():
+        prior = _sent.get(key)
+        if prior and prior["msgs"] and time.time() - prior["t"] < _append_window():
+            if await _append(app, cfg, prior, new): return          # late file: add it to the existing post
+        await _post_new(app, cfg, key, new)
+
+
+async def _append(app, cfg, prior, new):
+    have = {f["token"] for f in prior["files"]}
+    files = prior["files"] + [f for f in new if f["token"] not in have]
+    text = build_post(cfg, files)
+    if len(text) > 4000: return False                                 # too long to edit: start a new post
+    send = lambda cid: app.bot.send_message(cid, text, parse_mode="HTML", disable_web_page_preview=True)
+    for i, (cid, mid, kind) in enumerate(prior["msgs"]):
+        try:
+            if kind == "photo" and _cap_len(text) <= CAPTION_LIMIT:
+                await app.bot.edit_message_caption(chat_id=cid, message_id=mid, caption=text, parse_mode="HTML")
+            elif kind == "photo":
+                # no longer fits in a caption: keep the poster, move the post into its own message under it
+                await app.bot.edit_message_caption(chat_id=cid, message_id=mid, caption="")
+                m = await send(cid)
+                prior["msgs"][i] = (cid, m.message_id, "text")
+            else:
+                await app.bot.edit_message_text(text, chat_id=cid, message_id=mid, parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as e:
+            if "not modified" in str(e).lower(): continue
+            log.warning("edit in %s failed (%s), posting again", cid, e)
+            try:
+                m = await send(cid)
+                prior["msgs"][i] = (cid, m.message_id, "text")
+            except Exception as e2:
+                log.warning("repost in %s failed: %s", cid, e2)
+    prior["files"], prior["t"] = files, time.time()
+    return True
+
+
+async def _post_new(app, cfg, key, files):
+    uid = key[0]
+    parts = split_message(build_post(cfg, files))
+    poster = await find_poster(files[0]["title"], files[0]["year"]) if cfg.get("poster") else None
+    one_message = bool(poster) and len(parts) == 1 and _cap_len(parts[0]) <= CAPTION_LIMIT
+    failed, msgs = [], []
+    for n, ch in enumerate(cfg["post_channels"]):
+        if n: await asyncio.sleep(1.0)                                # gentle pace between channels
+        try:
+            done = False
+            if poster:
+                try:
+                    if one_message:     # poster on top, post as its caption: a single message
+                        pm = await app.bot.send_photo(ch["id"], photo=poster, caption=parts[0], parse_mode="HTML")
+                        msgs.append((ch["id"], pm.message_id, "photo")); done = True
+                    else:               # too long for a caption: poster first, post under it
+                        pm = await app.bot.send_photo(ch["id"], photo=poster)
+                    if isinstance(poster, (bytes, bytearray)): poster = pm.photo[-1].file_id   # reuse for the other channels
+                except Exception as e:
+                    log.warning("poster to %s failed: %s", ch["id"], e)
+            if not done:
+                last = None
+                for p in parts:
+                    last = await app.bot.send_message(ch["id"], p, parse_mode="HTML", disable_web_page_preview=True)
+                if len(parts) == 1 and last is not None:
+                    msgs.append((ch["id"], last.message_id, "text"))
+            if cfg["sticker"]:
+                await app.bot.send_sticker(ch["id"], cfg["sticker"])
+        except Exception as e:
+            failed.append(f"{ch.get('title', ch['id'])}: {str(e)[:80]}")
+            log.warning("post to %s failed: %s", ch["id"], e)
+    now = time.time()
+    for k in [k for k, v in _sent.items() if now - v["t"] > _append_window()]: _sent.pop(k, None)
+    if msgs: _sent[key] = {"files": files, "msgs": msgs, "t": now}
+    if failed:
+        try: await app.bot.send_message(uid, "⚠️ Could not post to:\n" + "\n".join(failed) + "\n\nMake sure I'm an admin there with permission to post.")
+        except Exception: pass
+
+
+# ───────────────────────────── menu ─────────────────────────────
+def _btn(text, data):
+    from telegram import InlineKeyboardButton
+    return InlineKeyboardButton(text, callback_data=data)
+
+def _kbd(rows):
+    from telegram import InlineKeyboardMarkup
+    return InlineKeyboardMarkup(rows)
+
+def _menu(cfg):
+    e = html.escape
+    chans = "\n".join(f"  ✅ {e(c.get('title') or '?')} {c['id']}" for c in cfg["post_channels"]) or "  (none)"
+    font = "Default (title bold only)" if not (cfg["bold"] or cfg["italic"]) else " + ".join(
+        n for n, on in (("Bold", cfg["bold"]), ("Italic", cfg["italic"])) if on)
+    val = lambda s: e(s) if s else "Not set"
+    text = ("⚙️ <b>Post Settings</b>\n\n"
+            f"<b>Status:</b> {'Enabled ✅' if cfg['enabled'] else 'Disabled ❌'}\n<b>Channels:</b>\n{chans}\n"
+            f"<b>Target:</b> {e(cfg['target_title']) + ' ' + str(cfg['target']) if cfg['target'] else 'Not set'}\n"
+            f"<b>Prefix:</b> {val(cfg['prefix'])}\n<b>Upper Tags:</b> {val(cfg['upper'])}\n<b>Lower Tags:</b> {val(cfg['lower'])}\n"
+            f"<b>Font:</b> {font}\n<b>Multi Audio:</b> {val(cfg['audio'])}\n<b>Sticker:</b> {'Set' if cfg['sticker'] else 'Not set'}\n"
+            f"<b>Shortener:</b> {e(cfg['short_url']) if cfg['short_url'] else 'Not set'}\n"
+            f"<b>Link:</b> {'Watch page' if cfg['link_mode'] == 'page' else 'Direct download'}\n"
+            f"<b>Poster (TMDB):</b> {'ON ✅' if cfg['poster'] else 'OFF ❌'}\n"
+            f"<b>Wait for more files:</b> {cfg['wait'] or int(_wait_secs())}s\n\n"
+            "Post Channel = where the post is sent.\nTarget Channel = the channel where you upload files "
+            "(bot must be admin in both).\nPosting stays disabled until you enable it.")
+    tick = lambda on: "✅" if on else "❌"
+    rows = [
+        [_btn(f"Post: {'✅ ENABLED' if cfg['enabled'] else '❌ DISABLED'}", "post:toggle")],
+        [_btn(f"📢 Post Channels ({len(cfg['post_channels'])})", "post:chans")],
+        [_btn(f"🎯 Target Channel: {'✅ Set' if cfg['target'] else '❌ Not set'}", "post:target")],
+        [_btn("📝 Prefix", "post:ask:prefix"), _btn("⚡ Upper Tags", "post:ask:upper")],
+        [_btn("📌 Lower Tags", "post:ask:lower")],
+        [_btn(f"🅱 Bold: {tick(cfg['bold'])}", "post:bold"), _btn(f"𝙄 Italic: {tick(cfg['italic'])}", "post:italic")],
+        [_btn(f"🌐 Multi Audio: {cfg['audio'] or '❌ Not set'}", "post:ask:audio")],
+        [_btn(f"🎭 Sticker: {'✅ Set' if cfg['sticker'] else '❌ Not set'}", "post:ask:sticker")],
+        [_btn(f"🔗 Shortener: {'✅ ' + cfg['short_url'] if cfg['short_url'] else '❌ Not set'}", "post:ask:short_url")],
+        [_btn(f"📎 Link: {'Watch page' if cfg['link_mode'] == 'page' else 'Direct download'}", "post:link")],
+        [_btn(f"🖼 Poster: {'✅ ON' if cfg['poster'] else '❌ OFF'}", "post:poster"), _btn(f"⏱ Wait: {cfg['wait'] or int(_wait_secs())}s", "post:wait")],
+        [_btn("👁 Sample Post", "post:sample"), _btn("🗑 Delete Settings", "post:del")],
+        [_btn("🔄 Refresh", "post:refresh"), _btn("⬅️ Back", "set:back")],
+    ]
+    return text, _kbd(rows)
+
+async def _edit(q, text, kb):
+    try:
+        await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+    except Exception:
+        try: await q.edit_message_caption(caption=text, parse_mode="HTML", reply_markup=kb)
+        except Exception: pass
+
+async def _show(q, uid):
+    text, kb = _menu(await get_cfg(uid))
+    await _edit(q, text, kb)
+
+_PROMPTS = {
+    "prefix": "📝 Send the <b>prefix</b> line (for example your channel @username).",
+    "upper": "⚡ Send the <b>upper tags</b> (for example <code>#FastDownload ⚡</code>).",
+    "lower": "📌 Send the <b>lower tags</b> (for example <code>#Note: Use Chrome or 1DM</code>).",
+    "audio": "🌐 Send the <b>audio text</b> for the post (for example <code>Tamil + Multi</code>). It replaces the language found in file names.",
+    "sticker": "🎭 Send me the <b>sticker</b> to post after every post.",
+    "short_url": "🔗 Send your shortener <b>domain</b> (for example <code>example.com</code>). Then I'll ask for the API key.",
+}
+
+async def on_callback(update, ctx):
+    q = update.callback_query; uid = q.from_user.id
+    parts = q.data.split(":"); act = parts[1] if len(parts) > 1 else "menu"; arg = parts[2] if len(parts) > 2 else ""
+    if not allowed(uid):
+        await q.answer("Post Settings is for admins only.", show_alert=True); return
+    cfg = await get_cfg(uid)
+    if act in ("menu", "refresh", "cancel"):
+        _wait.pop(uid, None); await q.answer(); return await _show(q, uid)
+    if act == "toggle":
+        if not cfg["enabled"] and not (cfg["post_channels"] and cfg["target"]):
+            await q.answer("Add a post channel and a target channel first.", show_alert=True); return
+        cfg["enabled"] = not cfg["enabled"]
+    elif act in ("bold", "italic"): cfg[act] = not cfg[act]
+    elif act == "link": cfg["link_mode"] = "direct" if cfg["link_mode"] == "page" else "page"
+    elif act == "poster":
+        if not cfg["poster"] and not _tmdb_key():
+            await q.answer("TMDB_API_KEY is not set on the server (.env).", show_alert=True); return
+        cfg["poster"] = not cfg["poster"]
+    elif act == "wait":
+        cur = int(cfg["wait"] or _wait_secs()); opts = [30, 60, 120, 180, 300]
+        cfg["wait"] = next((o for o in opts if o > cur), opts[0])
+    elif act == "chans":
+        await q.answer()
+        rows = [[_btn(f"🗑 Remove {c.get('title') or c['id']}", f"post:rmch:{c['id']}")] for c in cfg["post_channels"]]
+        rows += [[_btn("➕ Add channel", "post:addch")], [_btn("⬅️ Back", "post:menu")]]
+        return await _edit(q, "📢 <b>Post Channels</b>\nPosts are sent to these channels.", _kbd(rows))
+    elif act == "rmch":
+        cfg["post_channels"] = [c for c in cfg["post_channels"] if str(c["id"]) != arg]
+        if not cfg["post_channels"]: cfg["enabled"] = False
+        await save_cfg(uid, cfg); await q.answer("Removed"); return await _show(q, uid)
+    elif act in ("addch", "target"):
+        if act == "target" and cfg["target"] and arg != "change":
+            await q.answer()
+            return await _edit(q, f"🎯 Target: <b>{html.escape(cfg['target_title'])}</b>", _kbd([
+                [_btn("🔄 Change", "post:target:change"), _btn("🗑 Remove", "post:cleartarget")], [_btn("⬅️ Back", "post:menu")]]))
+        _wait[uid] = act; await q.answer()
+        what = "the <b>post channel</b>" if act == "addch" else "your <b>upload (target) channel</b>"
+        return await _edit(q, f"↪️ Forward any message from {what} to me.\nI must be an admin there, and so must you.",
+                           _kbd([[_btn("❌ Cancel", "post:cancel")]]))
+    elif act == "cleartarget":
+        cfg["target"], cfg["target_title"], cfg["enabled"] = 0, "", False
+    elif act == "ask":
+        if arg == "short_url" and cfg["short_url"]:
+            await q.answer()
+            return await _edit(q, f"🔗 Shortener: <b>{html.escape(cfg['short_url'])}</b>", _kbd([
+                [_btn("🔄 Change", "post:ask:short_new"), _btn("🗑 Remove", f"post:clear:short")], [_btn("⬅️ Back", "post:menu")]]))
+        field = "short_url" if arg == "short_new" else arg
+        _wait[uid] = field; await q.answer()
+        rows = [[_btn("❌ Cancel", "post:cancel")]]
+        if field in ("prefix", "upper", "lower", "audio", "sticker") and cfg.get(field):
+            rows.insert(0, [_btn("🗑 Remove current", f"post:clear:{field}")])
+        return await _edit(q, _PROMPTS[field], _kbd(rows))
+    elif act == "clear":
+        if arg == "short": cfg["short_url"] = cfg["short_key"] = ""
+        elif arg in DEFAULTS: cfg[arg] = DEFAULTS[arg]
+        _wait.pop(uid, None)
+    elif act == "sample":
+        await q.answer()
+        await q.message.reply_text(build_post(cfg, SAMPLE_FILES), parse_mode="HTML", disable_web_page_preview=True)
+        await q.message.reply_text("☝️ <i>This is a sample of how your post will look with your current settings.</i>", parse_mode="HTML")
+        return
+    elif act == "del":
+        await q.answer()
+        return await _edit(q, "⚠️ Delete <b>all</b> your Post Settings?", _kbd([[_btn("✅ Yes, delete", "post:delyes"), _btn("❌ No", "post:menu")]]))
+    elif act == "delyes":
+        await del_cfg(uid); _wait.pop(uid, None); await q.answer("Deleted"); return await _show(q, uid)
+    else:
+        await q.answer(); return
+    await save_cfg(uid, cfg); await q.answer(); await _show(q, uid)
+
+
+# ───────────────────────────── typed / forwarded / sticker input ─────────────────────────────
+async def _done(update, text):
+    await update.message.reply_text(text, reply_markup=_kbd([[_btn("⚙️ Back to Post Settings", "post:menu")]]))
+
+async def _check_channel(ctx, uid, chat):
+    try:
+        me = await ctx.bot.get_chat_member(chat.id, ctx.bot.id)
+        if me.status not in ("administrator", "creator"): return "I'm not an admin in that channel."
+        if not _is_admin(uid):
+            u = await ctx.bot.get_chat_member(chat.id, uid)
+            if u.status not in ("administrator", "creator"): return "You must be an admin of that channel."
+    except Exception as e:
+        return f"I can't see that channel ({str(e)[:60]})."
+    return ""
+
+async def on_text(update, ctx):
+    from telegram.ext import ApplicationHandlerStop
+    uid = update.effective_user.id; st = _wait.get(uid); text = update.message.text.strip()
+    if st == "short_url":
+        _wait[uid] = "short_key:" + re.sub(r"^https?://|/.*$", "", text)
+        await update.message.reply_text("Now send the API key for that shortener.")
+        raise ApplicationHandlerStop
+    cfg = await get_cfg(uid)
+    if st and st.startswith("short_key:"):
+        cfg["short_url"], cfg["short_key"] = st.split(":", 1)[1], text[:200]
+    elif st in ("prefix", "upper", "lower", "audio"):
+        cfg[st] = text[:60 if st == "audio" else 300]
+    else:
+        return
+    await save_cfg(uid, cfg); _wait.pop(uid, None)
+    await _done(update, "✅ Saved.")
+    raise ApplicationHandlerStop
+
+async def on_forward(update, ctx):
+    from telegram.ext import ApplicationHandlerStop
+    uid = update.effective_user.id; msg = update.message; st = _wait.get(uid)
+    chat = None
+    if getattr(msg, "forward_origin", None) and hasattr(msg.forward_origin, "chat"): chat = msg.forward_origin.chat
+    elif getattr(msg, "forward_from_chat", None): chat = msg.forward_from_chat
+    if not chat or getattr(chat, "type", "channel") != "channel":
+        await msg.reply_text("❌ That isn't a message forwarded from a channel."); raise ApplicationHandlerStop
+    problem = await _check_channel(ctx, uid, chat)
+    if problem:
+        await msg.reply_text("❌ " + problem); raise ApplicationHandlerStop
+    cfg = await get_cfg(uid)
+    if st == "addch":
+        if not any(c["id"] == chat.id for c in cfg["post_channels"]):
+            if len(cfg["post_channels"]) >= 10:
+                await msg.reply_text("❌ You can add up to 10 post channels."); raise ApplicationHandlerStop
+            cfg["post_channels"].append({"id": chat.id, "title": chat.title or str(chat.id)})
+    else:
+        cfg["target"], cfg["target_title"] = chat.id, chat.title or str(chat.id)
+    await save_cfg(uid, cfg); _wait.pop(uid, None)
+    await _done(update, f"✅ {html.escape(chat.title or '')} saved.")
+    raise ApplicationHandlerStop
+
+async def on_sticker(update, ctx):
+    from telegram.ext import ApplicationHandlerStop
+    uid = update.effective_user.id
+    cfg = await get_cfg(uid); cfg["sticker"] = update.message.sticker.file_id
+    await save_cfg(uid, cfg); _wait.pop(uid, None)
+    await _done(update, "✅ Sticker saved.")
+    raise ApplicationHandlerStop
+
+
+def register(app, is_admin):
+    global _is_admin
+    _is_admin = is_admin
+    from telegram.ext import CallbackQueryHandler, MessageHandler, filters
+
+    class _W(filters.MessageFilter):
+        def __init__(self, test): super().__init__(); self.test = test
+        def filter(self, message):
+            uid = message.from_user.id if message.from_user else None
+            return uid in _wait and self.test(_wait[uid])
+
+    priv = filters.ChatType.PRIVATE
+    app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^post:"))
+    # group -1 runs before the normal handlers, so a forwarded post or sticker meant for the menu
+    # is not also treated as an upload
+    app.add_handler(MessageHandler(priv & filters.TEXT & ~filters.COMMAND &
+                                   _W(lambda s: s in ("prefix", "upper", "lower", "audio", "short_url") or s.startswith("short_key:")), on_text), group=-1)
+    app.add_handler(MessageHandler(priv & filters.FORWARDED & _W(lambda s: s in ("addch", "target")), on_forward), group=-1)
+    app.add_handler(MessageHandler(priv & filters.Sticker.ALL & _W(lambda s: s == "sticker"), on_sticker), group=-1)
