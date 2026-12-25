@@ -2,6 +2,7 @@
 Playlist mode: group several episodes under one link.
 
   /playlist My Show S01   start, then send or forward the episodes
+  /addto <id>             add episodes to an existing playlist
   /done                   get the link
   /cancel                 discard
   /playlists              list yours
@@ -10,14 +11,17 @@ Playlist mode: group several episodes under one link.
 import html
 import json
 import os
+import re
 import secrets
 import time
+import unicodedata
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from telegram.ext import ApplicationHandlerStop, CommandHandler, MessageHandler, filters
 
 import db as _db
+import settings
 from post_settings import parse_name
 
 BASE_URL = os.getenv("BASE_URL", "http://localhost:8000").rstrip("/")
@@ -35,6 +39,25 @@ def _order(item):
     return (p["season"] or 0, p["ep_from"] or 0, item["name"].lower())
 
 
+def pretty_name(name):
+    """'ASK(boxed)Naruto_Shippuden_S01_E01_480p_Tamil.mkv' -> 'Naruto Shippuden S01E01 · 480p · Tamil'"""
+    clean = re.sub(r"[\U0001F100-\U0001F1FF]+", " ", name or "")     # boxed-letter channel tags
+    clean = unicodedata.normalize("NFKC", clean).strip(" _-.")
+    p = parse_name(clean)
+    if p["title"] == "Unknown":
+        return name
+    head = p["title"]
+    if p["series"] and p["ep_from"] is not None:
+        head += f" S{p['season'] or 1:02d}E{p['ep_from']:02d}"
+        if p["ep_to"]:
+            head += f"-{p['ep_to']:02d}"
+    elif p["season"] is not None:
+        head += f" Season {p['season']}"
+    elif p["year"]:
+        head += f" ({p['year']})"
+    return " · ".join(x for x in (head, p["res"], p["audio"]) if x)
+
+
 class _Collecting(filters.MessageFilter):
     def filter(self, message):
         return bool(message.from_user and message.from_user.id in _open)
@@ -48,6 +71,18 @@ async def start_playlist(update, ctx):
     _open[uid] = {"title": title, "items": []}
     await update.message.reply_text(
         "📼 Playlist started.\nSend or forward the episodes now, then send /done.\n/cancel to stop.")
+
+
+async def add_to(update, ctx):
+    uid = update.effective_user.id
+    if not _is_admin(uid):
+        return await update.message.reply_text("❌ Only admins can edit playlists.")
+    pl = await col.find_one({"_id": ctx.args[0], "owner": uid}) if ctx.args else None
+    if not pl:
+        return await update.message.reply_text("Use: /addto <id>  (see /playlists)")
+    _open[uid] = {"title": pl["title"], "items": list(pl["items"]), "pid": pl["_id"]}
+    await update.message.reply_text(
+        f"📼 Adding to {pl['title']} ({len(pl['items'])} episodes).\nSend the new files, then /done.")
 
 
 async def collect(update, ctx):
@@ -77,15 +112,21 @@ async def done(update, ctx):
         return await update.message.reply_text("Nothing to save. Use /playlist, then send files.")
     items = sorted(pl["items"], key=_order)
     title = pl["title"] or parse_name(items[0]["name"])["title"]
-    pid = secrets.token_urlsafe(8)
-    await col.insert_one({"_id": pid, "owner": uid, "title": title,
-                          "items": items, "created": int(time.time())})
+    pid = pl.get("pid") or secrets.token_urlsafe(8)
+    await col.update_one(
+        {"_id": pid},
+        {"$set": {"owner": uid, "title": title, "items": items},
+         "$setOnInsert": {"created": int(time.time())}},
+        upsert=True)
     del _open[uid]
     num, key = items[0]["token"].split("_", 1)
     url = f"{BASE_URL}/watch/{num}?hash={key}&list={pid}"
+    cfg = await _db.get_user(uid)
+    if cfg.get("shortener_enabled", True) and cfg.get("shortener_url") and cfg.get("shortener_api_key"):
+        url = await settings.shorten_url(cfg["shortener_url"], cfg["shortener_api_key"], url)
     await update.message.reply_text(
         f"✅ <b>{html.escape(title)}</b> ({len(items)} episodes)\n\n"
-        f"<code>{url}</code>\n\nID: <code>{pid}</code>",
+        f"<code>{html.escape(url)}</code>\n\nID: <code>{pid}</code>",
         parse_mode="HTML")
 
 
@@ -110,7 +151,7 @@ async def del_playlist(update, ctx):
 def register(app, add_file, is_admin):
     global _add_file, _is_admin
     _add_file, _is_admin = add_file, is_admin
-    for cmd, fn in (("playlist", start_playlist), ("done", done), ("cancel", cancel),
+    for cmd, fn in (("playlist", start_playlist), ("addto", add_to), ("done", done), ("cancel", cancel),
                     ("playlists", my_playlists), ("delplaylist", del_playlist)):
         app.add_handler(CommandHandler(cmd, fn), group=-1)
     app.add_handler(MessageHandler(
@@ -143,5 +184,5 @@ async def data(pid: str):
         code = ""
         if p["ep_from"] is not None:
             code = f"S{p['season'] or 1:02d}E{p['ep_from']:02d}"
-        items.append({"num": num, "hash": key, "name": i["name"], "code": code})
+        items.append({"num": num, "hash": key, "name": pretty_name(i["name"]), "code": code})
     return JSONResponse({"title": pl["title"], "items": items})
