@@ -45,6 +45,8 @@
 .ep.cur b{color:var(--accent)}
 .ov{position:absolute;top:0;right:0;bottom:0;width:min(330px,85%);z-index:6;overflow:auto;padding:8px;background:rgba(10,8,6,.95);display:none}
 .ov.open{display:block}
+.ov .top{position:sticky;top:-8px;z-index:1;display:flex;justify-content:space-between;align-items:center;margin:-8px -8px 0;padding:6px 8px 6px 14px;background:#0a0806;color:#fff;font-weight:700}
+.ov .top button{width:42px;height:42px;border:0;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;font-size:22px;cursor:pointer}
 .ov .ep{color:#fff}
 .ov .ep.cur{background:rgba(255,255,255,.1)}
 .nxt{display:block;margin-top:14px;padding:14px;border-radius:14px;background:var(--accent);color:var(--on);text-align:center;font-weight:700;text-decoration:none}`;
@@ -80,7 +82,20 @@
   // side panel inside the player, so it also works in fullscreen
   const scr = document.querySelector(".screen"), rg = document.querySelector(".rg");
   if (scr && rg) {
-    const ov = document.createElement("div"); ov.className = "ov"; ov.append(...rows());
+    const ov = document.createElement("div"); ov.className = "ov";
+    const top = document.createElement("div"); top.className = "top";
+    const x = document.createElement("button");
+    x.type = "button"; x.textContent = "✕"; x.setAttribute("aria-label", "Close episodes");
+    x.onclick = e => { e.stopPropagation(); ov.classList.remove("open"); };
+    top.append("Episodes", x);
+    ov.append(top, ...rows());
+    ov.addEventListener("click", e => e.stopPropagation());
+    // tapping the video beside the panel closes it instead of pausing
+    ["pointerdown", "click"].forEach(type => scr.addEventListener(type, e => {
+      if (!ov.classList.contains("open") || ov.contains(e.target)) return;
+      e.stopPropagation(); e.preventDefault();
+      if (type === "click") ov.classList.remove("open");
+    }, true));
     ov.addEventListener("pointerdown", e => e.stopPropagation());
     scr.append(ov);
     const btn = document.createElement("button");
