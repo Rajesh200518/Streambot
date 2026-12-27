@@ -6,6 +6,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, MessageHandler, filters
 
 import db
+import shortrules
 
 DEFAULT = "▶️ Watch Online = {watch}\n📥 Download = {download}"
 _waiting = {}       # uid -> "pm" or channel id (as text)
@@ -87,11 +88,18 @@ def _mark(cfg):
 
 async def _short_page(q):
     uid = q.from_user.id
-    rows = [[B(f"{_mark(await db.get_user(uid))} Bot PM", callback_data="set:pm:shortmenu")]]
+    rows = []
+    if uid in shortrules.ADMINS:
+        rows.append([B(f"{_mark(await db.get_user(uid))} Bot PM", callback_data="set:pm:shortmenu")])
     for c in await db.list_channels(added_by=uid):
         rows.append([B(f"{_mark(c)} {c['title']}", callback_data=f"set:ch:shortmenu:{c['_id']}")])
+    text = "🔗 <b>Shortener</b>\n\n🟢 on   🔴 off   ➖ not set"
+    if uid not in shortrules.ADMINS:
+        if not rows:
+            text = "🔗 <b>Shortener</b>\n\nAdd a channel first to set a shortener."
+        text += "\n\nWithout your own shortener, the bot owner's shortener is used."
     rows.append([B("◀️ Back", callback_data="set:back")])
-    await _edit(q, "🔗 <b>Shortener</b>\n\n🟢 on   🔴 off   ➖ not set", rows)
+    await _edit(q, text, rows)
 
 
 async def _buttons_list(q):
@@ -168,4 +176,4 @@ def register(app):
     app.add_handler(CallbackQueryHandler(on_button, pattern="^ui:"), group=-1)
     app.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND & _Waiting(), on_text), group=-1)
-  
+
