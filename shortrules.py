@@ -24,7 +24,13 @@ async def owner() -> dict:
 
 
 async def pm(user_cfg):
-    return {**(user_cfg or {}), **await owner()}
+    """Bot PM files use the owner's shortener and button layout."""
+    layout = None
+    for uid in ADMINS:
+        layout = (await db.get_user(uid)).get("button_layout")
+        if layout:
+            break
+    return {**(user_cfg or {}), **await owner(), "button_layout": layout}
 
 
 async def channel(ch_cfg):
