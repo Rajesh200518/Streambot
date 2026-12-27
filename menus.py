@@ -56,8 +56,8 @@ def tl(cfg, watch, dl):
 # ── Pages ─────────────────────────────────────────────────────────────────────
 async def _cfg(uid, target):
     """Settings for 'pm' or a channel; None if the channel isn't this user's."""
-    if target == "pm":
-        return await db.get_user(uid)
+    if target == "pm":          # the Bot PM layout belongs to the owner
+        return await db.get_user(uid) if uid in shortrules.ADMINS else None
     c = await db.get_channel(int(target))
     return c if c and c.get("added_by") == uid else None
 
@@ -120,7 +120,7 @@ async def _layout_page(q, target):
     await _edit(
         q, f"🎛 <b>Button Layout</b>\n\n<code>{html.escape(current)}</code>\n\nThe top buttons are a preview.",
         preview + [[B("✏️ Edit", callback_data=f"ui:e:{target}"), B("♻️ Default", callback_data=f"ui:r:{target}")],
-                   [B("◀️ Back", callback_data="ui:btns")]])
+                   [B("◀️ Back", callback_data="set:pm" if target == "pm" else f"set:ch:view:{target}")]])
 
 
 async def on_button(update, ctx):
